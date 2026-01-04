@@ -1,0 +1,23 @@
+{
+  "lastUpdateId": 833067196,
+  "conversationHistory": [],
+  "sessionsByChat": {
+    "8529630422": {
+      "sessionId": "tg-8529630422-1767527278172",
+      "createdAt": 1767527278172,
+      "lastActive": 1767527413821
+    }
+  },
+  "roundtables": [],
+  "lastPingTime": 0,
+  "pollFailureStreak": 0,
+  "metrics": {
+    "messagesProcessed": 42,
+    "claudeCalls": 39,
+    "ollamaCalls": 0,
+    "codexCalls": 0,
+    "bashExecs": 1,
+    "errors": 0,
+    "pings": 0
+  }
+}
