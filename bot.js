@@ -252,6 +252,92 @@ async function sendMessage(text, chatId = null, parseMode = 'Markdown') {
       await telegramAPI('sendMessage', { chat_id: chatId, text: chunk });
     }
   }
+
+// Proactive notification system
+async function sendNotification(message, title = "Notification", priority = "normal") {
+  const chatId = TELEGRAM_CHAT_ID();
+  if (!chatId) {
+    console.error("[Notification] No TELEGRAM_CHAT_ID configured");
+    return false;
+  }
+
+  const timestamp = new Date().toISOString();
+  const priorityEmoji = {
+    "low": "🔹",
+    "normal": "🔸",
+    "high": "🔴",
+    "critical": "🚨"
+  }[priority] || "🔸";
+
+  const formattedMessage = `
+${priorityEmoji} **${title}**
+
+${message}
+
+_${timestamp}_
+`;
+
+  try {
+    await sendMessage(formattedMessage, chatId);
+    state.metrics.notifications = (state.metrics.notifications || 0) + 1;
+    saveState();
+    return true;
+  } catch (error) {
+    console.error("[Notification] Failed to send:", error.message);
+    return false;
+  }
+}
+
+// System monitoring notifications
+async function sendSystemAlert(type, message, priority = "normal") {
+  const alerts = {
+    "disk": "💾 Disk Space Alert",
+    "memory": "🧠 Memory Usage Alert",
+    "cpu": "⚙️ CPU Usage Alert",
+    "network": "🌐 Network Alert",
+    "service": "🛠️ Service Alert"
+  };
+
+  const title = alerts[type] || "⚠️ System Alert";
+  return await sendNotification(message, title, priority);
+}
+
+// Task completion notifications
+async function sendTaskNotification(taskName, status, details = "") {
+  const statusEmoji = {
+    "completed": "✅",
+    "failed": "❌",
+    "in_progress": "🔄",
+    "cancelled": "⏹️"
+  }[status] || "ℹ️";
+
+  const title = `${statusEmoji} Task: ${taskName}`;
+  const message = details ? `${status.charAt(0).toUpperCase() + status.slice(1)}
+
+${details}` : status.charAt(0).toUpperCase() + status.slice(1);
+  
+  return await sendNotification(message, title, status === "failed" ? "high" : "normal");
+}
+
+// Scheduled report notifications
+async function sendReport(title, content, frequency = "daily") {
+  const frequencyEmoji = {
+    "hourly": "🕐",
+    "daily": "📆",
+    "weekly": "📅",
+    "monthly": "🗓️"
+  }[frequency] || "📊";
+
+  const message = `
+**Report Details:**
+```
+${content}
+```
+`;
+
+  return await sendNotification(message, `${frequencyEmoji} ${title}`, "normal");
+}
+
 }
 
 async function pingUser(message, force = false) {
