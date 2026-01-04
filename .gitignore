@@ -1,0 +1,18 @@
+# Runtime state
+state.json
+bot.log
+scanner/seen.json
+scanner/pending-proposal.json
+
+# Backups
+*.backup
+*.bak
+*.orig
+*.patch
+
+# Node
+node_modules/
+
+# Environment (secrets)
+.env
+*.env

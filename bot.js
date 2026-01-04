@@ -11,6 +11,9 @@
 const fs = require('fs');
 const path = require('path');
 const https = require('https');
+
+// Source banner - logs on startup so you know which copy is running
+console.log('BOT_SOURCE:', __dirname);
 const http = require('http');
 const { spawn } = require('child_process');
 
@@ -266,15 +269,18 @@ async function pingUser(message, force = false) {
 
 function ensureChatSession(chatId) {
   const key = String(chatId);
-  const existing = state.sessionsByChat[key];
   const now = Date.now();
-  if (existing && existing.sessionId && (now - (existing.lastActive || 0)) <= CLAUDE_SESSION_TIMEOUT_MS()) {
+
+  // Use stable session ID per chat (no timestamp) so history persists
+  const sessionId = 'tg-' + key;
+
+  const existing = state.sessionsByChat[key];
+  if (existing && existing.sessionId === sessionId) {
     existing.lastActive = now;
     return existing;
   }
 
-  // Create / rotate session
-  const sessionId = 'tg-' + key + '-' + now;
+  // Create session entry (reuses existing SQLite history if session exists)
   const sess = { sessionId, createdAt: now, lastActive: now };
   state.sessionsByChat[key] = sess;
   return sess;
@@ -285,6 +291,36 @@ function buildSystemPrompt() {
   const envSystem = CLAUDE_SESSION_SYSTEM();
   const combined = [envSystem, filePrompt].filter(Boolean).join('\n\n').trim();
   return combined || filePrompt || '';
+}
+
+// Load pending scanner proposal if recent (within 24 hours)
+function loadPendingProposal() {
+  const proposalPath = path.join(__dirname, 'scanner', 'pending-proposal.json');
+  try {
+    if (!fs.existsSync(proposalPath)) return null;
+    const data = JSON.parse(fs.readFileSync(proposalPath, 'utf-8'));
+    const proposalTime = new Date(data.timestamp).getTime();
+    const now = Date.now();
+    // Only include if less than 24 hours old
+    if (now - proposalTime < 24 * 60 * 60 * 1000) {
+      return data;
+    }
+  } catch (e) {
+    console.error('[Bot] Failed to load pending proposal:', e.message);
+  }
+  return null;
+}
+
+// Clear pending proposal after it's been addressed
+function clearPendingProposal() {
+  const proposalPath = path.join(__dirname, 'scanner', 'pending-proposal.json');
+  try {
+    if (fs.existsSync(proposalPath)) {
+      fs.unlinkSync(proposalPath);
+    }
+  } catch (e) {
+    console.error('[Bot] Failed to clear pending proposal:', e.message);
+  }
 }
 
 function spawnWithTimeout(cmd, args, opts, timeoutMs) {
@@ -320,6 +356,20 @@ async function callClaudeViaWrapper(chatId, userMessage) {
   const sess = ensureChatSession(chatId);
   const wrapperPath = CLAUDE_WRAPPER_PATH();
   const system = buildSystemPrompt();
+
+  // Check for pending scanner proposal and prepend context if user is responding to it
+  const pendingProposal = loadPendingProposal();
+  if (pendingProposal) {
+    const lowerMsg = userMessage.toLowerCase();
+    // Detect if user is responding to a proposal (yes/no/do it/go ahead/etc)
+    const isResponse = /^(yes|no|ok|do it|go ahead|sure|nah|not now|maybe|tell me more|approved?|reject)/i.test(lowerMsg) ||
+                       lowerMsg.includes('proposal') || lowerMsg.includes('scanner') || lowerMsg.includes('you mentioned');
+    if (isResponse) {
+      userMessage = `[CONTEXT: I previously sent you this proposal from the AI scanner:\n\n${pendingProposal.proposal}\n\nRelevant items:\n${pendingProposal.items.map(i => `- ${i.title} (${i.url})`).join('\n')}\n\nNow the user is responding:]\n\n${userMessage}`;
+      // Clear proposal after including it (so it's not repeated)
+      clearPendingProposal();
+    }
+  }
 
   // Wrapper interface varies across versions. We try a couple of common patterns:
   // 1) stdin message, args: --session/--max-tokens/--timeout-ms/--system
