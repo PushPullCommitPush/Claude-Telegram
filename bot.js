@@ -50,7 +50,12 @@ const RETRY_DELAY = () => parseInt(getConfig('RETRY_DELAY_MS', '1000'), 10);
 const ALLOWLIST_PATH = () => getConfig('ALLOWLIST_PATH', path.join(__dirname, 'allowed.json'));
 
 // Scanner v2 paths (optional)
-const SCANNER_V2_STATE_DIR = () => getConfig('SCANNER_V2_STATE_DIR', path.join(__dirname, 'scanner-v2', 'data'));
+const defaultScannerV2StateDir = () => {
+  const preferred = '/var/lib/telegram-claude-bot/scanner-v2';
+  if (fs.existsSync(preferred)) return preferred;
+  return path.join(__dirname, 'scanner-v2', 'data');
+};
+const SCANNER_V2_STATE_DIR = () => getConfig('SCANNER_V2_STATE_DIR', defaultScannerV2StateDir());
 const SCANNER_V2_DB_PATH = () => getConfig('SCANNER_V2_DB_PATH', path.join(SCANNER_V2_STATE_DIR(), 'memory.db'));
 const SCANNER_V2_PENDING_PATH = () => getConfig('SCANNER_V2_PENDING_PATH', path.join(SCANNER_V2_STATE_DIR(), 'pending.json'));
 
