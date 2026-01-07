@@ -1,0 +1,13 @@
+[tool.poetry]
+name = "personal-mcp"
+version = "0.1.0"
+description = "Personal MCP for Telegram Claude Bot - projects, notes, context"
+authors = ["Telegram Claude Bot"]
+
+[tool.poetry.dependencies]
+python = "^3.11"
+fastmcp = "^0.1.0"
+
+[build-system]
+requires = ["poetry-core"]
+build-backend = "poetry.core.masonry.api"

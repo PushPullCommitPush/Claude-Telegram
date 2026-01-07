@@ -1,8 +1,17 @@
 # Runtime state
 state.json
 bot.log
+*.log
 scanner/seen.json
 scanner/pending-proposal.json
+
+# Sensitive - user identifiers
+allowed.json
+
+# Personal MCP data
+personal-mcp/personal.db
+personal-mcp/venv/
+personal-mcp/__pycache__/
 
 # Backups
 *.backup
