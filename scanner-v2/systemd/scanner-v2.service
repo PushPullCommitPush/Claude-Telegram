@@ -1,0 +1,15 @@
+[Unit]
+Description=Telegram Claude Scanner v2
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/root/telegram-claude-bot/scanner-v2
+ExecStart=/usr/bin/node /root/telegram-claude-bot/scanner-v2/scanner.js
+Environment=SCANNER_V2_STATE_DIR=/var/lib/telegram-claude-bot/scanner-v2
+StandardOutput=append:/root/telegram-claude-bot/scanner-v2/scanner.log
+StandardError=append:/root/telegram-claude-bot/scanner-v2/scanner.log
+
+[Install]
+WantedBy=multi-user.target

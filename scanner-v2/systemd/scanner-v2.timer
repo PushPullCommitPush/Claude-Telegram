@@ -1,0 +1,11 @@
+[Unit]
+Description=Telegram Claude Scanner v2 (hourly)
+
+[Timer]
+OnCalendar=hourly
+Persistent=true
+RandomizedDelaySec=300
+Unit=scanner-v2.service
+
+[Install]
+WantedBy=timers.target

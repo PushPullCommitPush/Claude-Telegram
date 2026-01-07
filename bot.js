@@ -16,6 +16,10 @@ const https = require('https');
 console.log('BOT_SOURCE:', __dirname);
 const http = require('http');
 const { spawn } = require('child_process');
+let scannerMemory = null;
+try {
+  scannerMemory = require('./scanner-v2/memory.js');
+} catch {}
 
 const ENV_PATH = '/root/.telegram-env';
 const STATE_PATH = path.join(__dirname, 'state.json');
@@ -43,6 +47,12 @@ const OLLAMA_HOST = () => getConfig('OLLAMA_HOST', 'http://localhost:11434');
 const PING_COOLDOWN = () => parseInt(getConfig('PING_COOLDOWN_MS', '60000'), 10);
 const MAX_RETRIES = () => parseInt(getConfig('MAX_RETRIES', '3'), 10);
 const RETRY_DELAY = () => parseInt(getConfig('RETRY_DELAY_MS', '1000'), 10);
+const ALLOWLIST_PATH = () => getConfig('ALLOWLIST_PATH', path.join(__dirname, 'allowed.json'));
+
+// Scanner v2 paths (optional)
+const SCANNER_V2_STATE_DIR = () => getConfig('SCANNER_V2_STATE_DIR', path.join(__dirname, 'scanner-v2', 'data'));
+const SCANNER_V2_DB_PATH = () => getConfig('SCANNER_V2_DB_PATH', path.join(SCANNER_V2_STATE_DIR(), 'memory.db'));
+const SCANNER_V2_PENDING_PATH = () => getConfig('SCANNER_V2_PENDING_PATH', path.join(SCANNER_V2_STATE_DIR(), 'pending.json'));
 
 // Claude wrapper tunables
 const CLAUDE_WRAPPER_PATH = () => getConfig('CLAUDE_WRAPPER_PATH', '/root/claude-memory/wrapper.py');
@@ -109,6 +119,40 @@ function loadSystemPrompt() {
   } catch {
     return 'You are Claude, an AI assistant.';
   }
+}
+
+let allowlistCache = { mtimeMs: 0, ids: null };
+
+function loadAllowlist() {
+  const filePath = ALLOWLIST_PATH();
+  try {
+    const stat = fs.statSync(filePath);
+    if (allowlistCache.ids && allowlistCache.mtimeMs === stat.mtimeMs) {
+      return allowlistCache.ids;
+    }
+    const raw = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
+    let list = [];
+    if (Array.isArray(raw)) list = raw;
+    else if (raw && Array.isArray(raw.allowed_chat_ids)) list = raw.allowed_chat_ids;
+    else if (raw && Array.isArray(raw.chats)) list = raw.chats;
+    allowlistCache = {
+      mtimeMs: stat.mtimeMs,
+      ids: new Set(list.map((v) => String(v))),
+    };
+    return allowlistCache.ids;
+  } catch {
+    return null;
+  }
+}
+
+function isAllowedChat(chatId) {
+  const allowlist = loadAllowlist();
+  if (allowlist && allowlist.size > 0) {
+    return allowlist.has(String(chatId));
+  }
+  const fallback = TELEGRAM_CHAT_ID();
+  if (fallback) return String(chatId) === String(fallback);
+  return false;
 }
 
 function sleep(ms) {
@@ -294,32 +338,47 @@ function buildSystemPrompt() {
 }
 
 // Load pending scanner proposal if recent (within 24 hours)
-function loadPendingProposal() {
+function loadPendingProposalV2() {
+  const proposalPath = SCANNER_V2_PENDING_PATH();
+  try {
+    if (!fs.existsSync(proposalPath)) return null;
+    const data = JSON.parse(fs.readFileSync(proposalPath, 'utf-8'));
+    const proposalTime = new Date(data.timestamp).getTime();
+    const now = Date.now();
+    if (now - proposalTime < 24 * 60 * 60 * 1000) return data;
+  } catch (e) {
+    console.error('[Bot] Failed to load v2 pending proposal:', e.message);
+  }
+  return null;
+}
+
+function loadPendingProposalV1() {
   const proposalPath = path.join(__dirname, 'scanner', 'pending-proposal.json');
   try {
     if (!fs.existsSync(proposalPath)) return null;
     const data = JSON.parse(fs.readFileSync(proposalPath, 'utf-8'));
     const proposalTime = new Date(data.timestamp).getTime();
     const now = Date.now();
-    // Only include if less than 24 hours old
-    if (now - proposalTime < 24 * 60 * 60 * 1000) {
-      return data;
-    }
+    if (now - proposalTime < 24 * 60 * 60 * 1000) return data;
   } catch (e) {
-    console.error('[Bot] Failed to load pending proposal:', e.message);
+    console.error('[Bot] Failed to load v1 pending proposal:', e.message);
   }
   return null;
 }
 
+function loadPendingProposal() {
+  return loadPendingProposalV2() || loadPendingProposalV1();
+}
+
 // Clear pending proposal after it's been addressed
 function clearPendingProposal() {
-  const proposalPath = path.join(__dirname, 'scanner', 'pending-proposal.json');
-  try {
-    if (fs.existsSync(proposalPath)) {
-      fs.unlinkSync(proposalPath);
+  const paths = [SCANNER_V2_PENDING_PATH(), path.join(__dirname, 'scanner', 'pending-proposal.json')];
+  for (const proposalPath of paths) {
+    try {
+      if (fs.existsSync(proposalPath)) fs.unlinkSync(proposalPath);
+    } catch (e) {
+      console.error('[Bot] Failed to clear pending proposal:', e.message);
     }
-  } catch (e) {
-    console.error('[Bot] Failed to clear pending proposal:', e.message);
   }
 }
 
@@ -443,6 +502,72 @@ async function callClaudeViaWrapper(chatId, userMessage) {
   state.metrics.errors++;
   saveState();
   throw new Error('Claude wrapper failed: ' + String(lastErr || 'unknown error').slice(0, 400));
+}
+
+function parseScannerResponse(text) {
+  const t = String(text || '').trim().toLowerCase();
+  const yes = ['yes', 'y', 'yep', 'sure', 'ok', 'okay', 'do it', 'go ahead', 'approved', 'approve'];
+  const no = ['no', 'n', 'nope', 'nah', 'skip', 'reject', 'rejected'];
+  const later = ['later', 'not now', 'maybe later', 'snooze'];
+  if (yes.includes(t)) return 'yes';
+  if (no.includes(t)) return 'no';
+  if (later.includes(t)) return 'later';
+  return null;
+}
+
+async function recordScannerResponse(pending, response, reason) {
+  if (!scannerMemory || !pending || !pending.id) return;
+  try {
+    const dbPath = SCANNER_V2_DB_PATH();
+    await scannerMemory.initDb(dbPath);
+    await scannerMemory.addResponse(dbPath, pending.id, response, reason || '');
+    const status = response === 'yes' ? 'approved' : response === 'no' ? 'rejected' : 'later';
+    await scannerMemory.updateProposalStatus(dbPath, pending.id, status);
+  } catch (e) {
+    console.error('[Bot] Failed to record scanner response:', e.message);
+  }
+}
+
+async function handleScannerResponse(text, chatId) {
+  const pending = loadPendingProposal();
+  if (!pending) return false;
+  const response = parseScannerResponse(text);
+  if (!response) return false;
+  if (String(text || '').length > 40) return false;
+
+  await recordScannerResponse(pending, response, text);
+
+  if (response === 'yes') {
+    await sendMessage('✅ Approved. Executing the proposed action...', chatId);
+    clearPendingProposal();
+    const followup = [
+      '[SCANNER APPROVAL]',
+      'The user approved the proposal below. Execute the action safely.',
+      '',
+      pending.proposal || '',
+      pending.action ? `Action: ${pending.action}` : '',
+      'Respond with steps and include bash blocks if needed.',
+    ]
+      .filter(Boolean)
+      .join('\\n');
+    const reply = await callClaudeViaWrapper(chatId, followup);
+    await sendMessage(reply, chatId);
+    return true;
+  }
+
+  if (response === 'no') {
+    await sendMessage('✅ Noted. I will skip this one.', chatId);
+    clearPendingProposal();
+    return true;
+  }
+
+  if (response === 'later') {
+    await sendMessage('✅ Got it. I can resurface later.', chatId);
+    clearPendingProposal();
+    return true;
+  }
+
+  return false;
 }
 
 function extractRunBlocks(text) {
@@ -707,6 +832,7 @@ const commands = {
       '**Commands**\n' +
         '/status /proposals /approve /reject /roundtable /ollama /codex /ping /clear /help\n\n' +
         'Or just chat — replies come from Claude CLI via wrapper.\n' +
+        'Scanner proposals: reply \"yes\" or \"no\" to approve/skip.\n' +
         'If Claude needs to act, it may include a ```bash``` block which I\'ll run (bounded).',
       chatId
     );
@@ -717,9 +843,15 @@ async function processMessage(message) {
   const chatId = message.chat.id;
   const text = message.text?.trim();
   if (!text) return;
+  if (!isAllowedChat(chatId)) return;
 
   state.metrics.messagesProcessed++;
   saveState();
+
+  if (!text.startsWith('/')) {
+    const handled = await handleScannerResponse(text, chatId);
+    if (handled) return;
+  }
 
   if (text.startsWith('/')) {
     const [cmd, ...args] = text.slice(1).split(/\s+/);
